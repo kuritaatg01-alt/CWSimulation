@@ -13,12 +13,17 @@ h2,summary{font-size:15px;font-weight:700;margin:0 0 6px;color:var(--ac)}
 label,.r{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid var(--line)}
 input{font:inherit;width:100px;background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:6px;padding:4px;text-align:right}
 input[type=range]{width:100%;accent-color:var(--ac)}
-b{text-align:right}.bad{color:var(--bad)}button{font:inherit;margin-top:8px}
+b{text-align:right}.bad{color:var(--bad)}table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:right;padding:4px;border-bottom:1px solid var(--line)}button{font:inherit;margin-top:8px}
 </style>
 <main>
+<button id="clr" style="width:100%;margin:0 0 12px;padding:8px">Clear system and makeup data</button>
 <details open><summary>System data</summary><label><span><b>Cycle of concentration</b></span><input id="cyc" type="number" step="0.1" min="5" max="20" inputmode="decimal"></label><input id="sl" type="range" min="5" max="20" step="0.1" aria-label="Cycle"><div id="g_sys"></div></details>
 <details open><summary>Makeup water</summary><div id="g_wat"></div></details>
 <div id="out"></div>
+<section><h2>Cycled water</h2><div id="cw1"></div><div id="g_alk"></div><div id="cw2"></div></section>
+<div id="scal"></div>
+<details open><summary>Limits and measured pH</summary><div id="g_lim"></div></details>
+<div id="tbl"></div>
 <details open><summary>Corrosion inhibitor</summary><div id="g_ci"></div><div id="o_ci"></div></details>
 <details open><summary>Scale inhibitor</summary><div id="g_sc"></div><div id="o_sc"></div></details>
 <details open><summary>Chlorine (NaOCl)</summary><div id="g_ox"></div><div id="o_ox"></div></details>
@@ -27,9 +32,11 @@ b{text-align:right}.bad{color:var(--bad)}button{font:inherit;margin-top:8px}
 <script>
 const F={sys:[["R","Recirculation rate, m³/hr",5380],["V","Holding volume, m³",5800],["Ts","Supply temp, °C",38],["Tr","Return temp, °C",33],["dT","ΔT, °C (blank = auto)",""],["drift","Drift loss, %",0.01],["skin","Skin temp, °C",55]],
 wat:[["ph","pH",7.3],["tds","TDS, mg/L",70],["ec","Conductivity, µS/cm",100],["alk","M-alkalinity, CaCO₃",17.5],["cah","Ca hardness, CaCO₃",30],["cl","Chloride, mg/L",25],["si","Silica, mg/L",5],["fe","Total iron, mg/L",0.2],["th","Total hardness, CaCO₃",35],["tur","Turbidity, NTU",2]],
-ci:[["ci","Dosage, mg/L",15]],
-sc:[["si2","Dosage, mg/L",22]],
-ox:[["ox","Target free chlorine, mg/L",0.3],["vf","Factor<br><small>0.3 (clean water) to 0.85 (dirty water): higher for dirtier water</small>",0.5],["st","NaOCl strength, %",10]]};
+lim:[["lsiMax","LSI upper limit",2.5],["rsiMin","RSI lower limit",4],["mph","Measured tower pH (optional)",""]],
+alk:[["af","M-alkalinity factor<br><small>1 = no reduction. Measured tower M-alk ÷ (makeup M-alk × cycle)</small>",1]],
+ci:[["ci","Dosage, mg/L",15],["sgc","Specific gravity",1.1]],
+sc:[["si2","Dosage, mg/L",22],["sgs","Specific gravity",1.1]],
+ox:[["ox","Target free chlorine, mg/L",0.3],["vf","Factor<br><small>0.3 (clean water) to 0.85 (dirty water): higher for dirtier water</small>",0.5],["st","NaOCl strength, %",10],["sgo","Specific gravity",1.16]]};
 const $=i=>document.getElementById(i),KEY="ctsim";
 let d={cyc:6};for(const g in F)for(const [k,,v] of F[g])d[k]=v;
 const def={...d};
@@ -39,26 +46,34 @@ function fill(){for(const k in def)$(k).value=d[k];$("sl").value=d.cyc}
 const n=(x,p=2)=>isFinite(x)?x.toLocaleString("en-US",{maximumFractionDigits:p,minimumFractionDigits:p}):"–";
 const row=(l,v,bad)=>`<div class="r${bad?" bad":""}"><span>${l}</span><b>${v}</b></div>`;
 const card=(t,h)=>`<section><h2>${t}</h2>${h}</section>`;
-const use=h=>row("Consumption per hour",n(h,3)+" kg/hr")+row("Per day",n(h*24)+" kg/day")+row("Per month",n(h*720)+" kg/month")+row("Per year",n(h*8640)+" kg/year");
+const fl=(l,x,bad)=>row(l,n(x)+(isFinite(x)?bad?" ✗":" ✓":""),bad);
+function ev(v,c){const L=Math.log10,dT=isNaN(v.dT)?v.Ts-v.Tr:v.dT,B=dT*v.R/580/(c-1),alk=v.alk*c*v.af,cah=v.cah*c,pH=1.4*L(alk)+5.36;
+const A=(L(v.ec*c*0.7)-1)/10,CD=L(cah)-0.4+L(alk),phs=t=>9.3+A-13.12*L(t+273)+34.55-CD,s=phs(v.skin),mg=(v.th*c-cah)*1e-5,sm=v.si*c*1e-3/60.0843;
+const lsi=pH-s,rsi=2*s-pH,talc=mg>0?mg**3*sm**4*(10**(pH-14))**2:NaN,esi=mg>0?L(mg)+L(sm)+2*pH+8.51*L(v.skin)-25.22:NaN;
+return{B,pH,phs,s,lsi,rsi,talc,esi,ok:lsi<=v.lsiMax&&rsi>=v.rsiMin&&!(talc>=1e-30)&&!(esi>=1.8)&&!(B<v.R*v.drift/100)}}
+const use=(h,sg)=>row("Pump setting",n(h/sg,3)+" L/hr")+row("Consumption per hour",n(h,3)+" kg/hr")+row("Per day",n(h*24)+" kg/day")+row("Per month",n(h*720)+" kg/month")+row("Per year",n(h*8640)+" kg/year");
 function calc(){
 const v={};for(const k in d)v[k]=d[k]===""?NaN:+d[k];
-if(!(v.cyc>1)){for(const g of ["ci","sc","ox"])$("o_"+g).innerHTML="";$("out").innerHTML=card("Check input",row("Cycle must be above 1","",1));return}
+if(!(v.cyc>1)){for(const g of ["ci","sc","ox"])$("o_"+g).innerHTML="";$("tbl").innerHTML="";for(const i of ["cw1","cw2","scal"])$(i).innerHTML="";$("out").innerHTML=card("Check input",row("Cycle must be above 1","",1));return}
 const L=Math.log10,c=v.cyc,dT=isNaN(v.dT)?v.Ts-v.Tr:v.dT,E=dT*v.R/580,D=v.R*v.drift/100,B=E/(c-1);
-const alk=v.alk*c,cah=v.cah*c,ec=v.ec*c,si=v.si*c,pH=1.4*L(alk)+5.36;
-const A=(L(ec*0.7)-1)/10,CD=L(cah)-0.4+L(alk),phs=t=>9.3+A-13.12*L(t+273)+34.55-CD;
-const s=phs(v.skin),lsi=pH-s,mg=(v.th*c-cah)*1e-5,sm=si*1e-3/60.0843;
-const talc=mg>0?mg**3*sm**4*(10**(pH-14))**2:NaN,esi=mg>0?L(mg)+L(sm)+2*pH+8.51*L(v.skin)-25.22:NaN;
+const r=ev(v,c),{pH,phs,s,lsi,talc,esi}=r,rs=2*phs(v.Ts)-pH;
 const ox=v.ox*(v.vf*v.V+B)/v.st/10,ppm=ox*1000/v.R;
 $("out").innerHTML=
 card("Water balance, m³/hr",row("ΔT, °C",n(dT,1))+row("Evaporation",n(E))+row("Drift",n(D,3))+row("Total blowdown",n(B))+row("Forced blowdown",n(B-D),B<D)+row("Makeup",n(E+B))+row("Retention time, hr",n(v.V/B,1))+row("Half-life, hr",n(Math.LN2*v.V/B,1))+row("Half-life, days",n(Math.LN2*v.V/B/24,1)))+
-card("Cycled water",[["TDS",v.tds],["Conductivity",v.ec],["M-alkalinity",v.alk],["Ca hardness",v.cah],["Total hardness",v.th],["Chloride",v.cl],["Silica",v.si],["Total iron",v.fe],["Turbidity",v.tur]].map(([l,x])=>row(l,n(x*c))).join(""))+
-card("Scaling and corrosion",row("Cycled pH (estimated)",n(pH))+row("LSI at skin temp",n(lsi))+row("RSI at skin temp",n(s*2-pH))+row("RSI at supply temp",n(2*phs(v.Ts)-pH))+row("Talc (limit < 1E-30)",isFinite(talc)?talc.toExponential(2)+(talc<1e-30?" ✓":" ✗ over"):"–",talc>=1e-30)+row("ESI (limit < 1.8)",isFinite(esi)?n(esi)+(esi<1.8?" ✓":" ✗ over"):"–",esi>=1.8));
-$("o_ci").innerHTML=use(v.ci*B/1000);
-$("o_sc").innerHTML=use(v.si2*B/1000);
-$("o_ox").innerHTML=use(ox)+row("On recirculation, as product",n(ppm)+" mg/L")+row("As Cl₂",n(ppm*v.st/100)+" mg/L");
+"";
+const cw=a=>a.map(([l,x])=>row(l,n(x*c))).join("");
+$("cw1").innerHTML=cw([["TDS",v.tds],["Conductivity",v.ec],["M-alkalinity",v.alk*v.af]]);
+$("cw2").innerHTML=cw([["Ca hardness",v.cah],["Total hardness",v.th],["Chloride",v.cl],["Silica",v.si],["Total iron",v.fe],["Turbidity",v.tur]]);
+$("scal").innerHTML=card("Scaling and corrosion",row("Cycled pH (estimated)",n(pH))+fl("LSI at skin temp",lsi,lsi>v.lsiMax)+fl("RSI at skin temp",r.rsi,r.rsi<v.rsiMin)+fl("RSI at supply temp",rs,rs<v.rsiMin)+(isNaN(v.mph)?"":fl("LSI with measured pH",v.mph-s,v.mph-s>v.lsiMax)+fl("RSI with measured pH",2*s-v.mph,2*s-v.mph<v.rsiMin))+row("Talc (limit < 1E-30)",isFinite(talc)?talc.toExponential(2)+(talc<1e-30?" ✓":" ✗ over"):"–",talc>=1e-30)+row("ESI (limit < 1.8)",isFinite(esi)?n(esi)+(esi<1.8?" ✓":" ✗ over"):"–",esi>=1.8));
+let best;for(let i=200;i>=50;i--)if(ev(v,i/10).ok){best=i/10;break}
+$("tbl").innerHTML=card("Cycle comparison",`<div style="overflow-x:auto"><table><tr><th>Cycle<th>LSI<th>RSI<th>NaOCl kg/hr<th>Blowdown m³/hr<th>Limits</tr>${[5,8,10,15,20].map(k=>{const q=ev(v,k);return`<tr class="${q.ok||!isFinite(q.lsi)?"":"bad"}"><td>${k}<td>${n(q.lsi)}<td>${n(q.rsi)}<td>${n(v.ox*(v.vf*v.V+q.B)/v.st/10)}<td>${n(q.B)}<td>${isFinite(q.lsi)?q.ok?"✓":"✗":"–"}`}).join("")}</table></div>`+row("Highest cycle within all limits",best?n(best,1):isFinite(ev(v,v.cyc).lsi)?"None from 5 to 20":"–"));
+$("o_ci").innerHTML=use(v.ci*B/1000,v.sgc);
+$("o_sc").innerHTML=use(v.si2*B/1000,v.sgs);
+$("o_ox").innerHTML=use(ox,v.sgo)+row("On recirculation, as product",n(ppm)+" mg/L")+row("As Cl₂",n(ppm*v.st/100)+" mg/L");
 }
 document.addEventListener("input",e=>{const k=e.target.id==="sl"?"cyc":e.target.id;d[k]=e.target.value;if(e.target.id==="sl")$("cyc").value=d.cyc;if(e.target.id==="cyc")$("sl").value=d.cyc;try{localStorage.setItem(KEY,JSON.stringify(d))}catch(x){}calc()});
-$("rs").onclick=()=>{d={...def};try{localStorage.removeItem(KEY)}catch(x){}fill();calc()};
+let armed;$("rs").onclick=e=>{const b=e.target,t="Reset all to defaults";if(!armed){b.textContent="Tap again to confirm reset";armed=setTimeout(()=>{armed=0;b.textContent=t},4000);return}clearTimeout(armed);armed=0;b.textContent=t;d={...def};try{localStorage.removeItem(KEY)}catch(x){}fill();calc()};
+let arm2;$("clr").onclick=e=>{const b=e.target,t="Clear system and makeup data";if(!arm2){b.textContent="Tap again to clear";arm2=setTimeout(()=>{arm2=0;b.textContent=t},4000);return}clearTimeout(arm2);arm2=0;b.textContent=t;for(const g of ["sys","wat"])for(const [k] of F[g])d[k]="";try{localStorage.setItem(KEY,JSON.stringify(d))}catch(x){}fill();calc()};
 fill();calc();
 </script>
 <script>if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js")</script>
